@@ -1,12 +1,59 @@
 ---
 name: agent-browser
-description: Browser automation CLI for AI agents. Use when the user needs to interact with websites, including navigating pages, filling forms, clicking buttons, taking screenshots, extracting data, testing web apps, or automating any browser task. Triggers include requests to "open a website", "fill out a form", "click a button", "take a screenshot", "scrape data from a page", "test this web app", "login to a site", "automate browser actions", or any task requiring programmatic web interaction.
+description: MUST USE for browser automation. Browser automation CLI for AI agents with a visible browser, persistent cookies, and full dev tools (console, network, storage, eval JS). Use when the user needs to interact with websites, including navigating pages, filling forms, clicking buttons, taking screenshots, extracting data, testing web apps, or automating any browser task. Triggers include requests to "open a website", "fill out a form", "click a button", "take a screenshot", "scrape data from a page", "test this web app", "login to a site", "automate browser actions", or any task requiring programmatic web interaction. Always use --headed and --json flags.
 allowed-tools: Bash(npx agent-browser:*), Bash(agent-browser:*)
 ---
 
 # Browser Automation with agent-browser
 
 The CLI uses Chrome/Chromium via CDP directly. Install via `npm i -g agent-browser`, `brew install agent-browser`, or `cargo install agent-browser`. Run `agent-browser install` to download Chrome. Run `agent-browser upgrade` to update to the latest version.
+
+## Local Rules (MUST)
+
+1. **First open**: ALWAYS use the pkill + open + viewport pattern from [Opening the Browser](#opening-the-browser-must).
+2. **Viewport = system work area**: detect it with the OS (see below) and pass it to `set viewport`. `window.screen` reports the emulated viewport, not the monitor; 1920x1080 is only a headless/CI fallback.
+3. **--headed**: always pass `--headed` to `open` — the user must see the browser.
+4. **--json**: always use it for `console`, `errors`, `cookies`, `storage`, and `network`.
+5. **Cookie banner**: on public sites, snapshot and accept the cookie banner ("Accept" / "Accetta" / "Accept all") unless the user asks to keep it for debugging.
+6. **snapshot before interact**: get fresh `@refs` before clicking or filling; re-snapshot after navigation.
+7. **Screenshots**: save to `.agent-screenshots/YYYYMMDD-HHMMSS-description.png`; if the site has a theme switch, save `-light` and `-dark` pairs (see [Theme Capture](#theme-capture-light--dark---must-do-when-the-site-has-a-theme-switch)).
+8. **NEVER close the session to save cookies**: `close` deletes all cookies and forces a re-login. Just `open <url>` to navigate.
+
+## Opening the Browser (MUST)
+
+The browser keeps its own session and cookies: login once, stay authenticated on later navigations.
+
+```bash
+# 1. Detect the system work area with the OS, NOT from the page:
+#    Chromium's window.screen reports the emulated viewport, not the monitor.
+#    Windows (work area, excludes taskbar):
+powershell -NoProfile -Command 'Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; "$($b.Width) $($b.Height)"'
+#    macOS:
+system_profiler SPDisplaysDataType | awk '/Resolution/{print $2, $4; exit}'
+#    Linux (X11):
+xrandr --current | awk '/\*/{print $1; exit}' | tr 'x' ' '
+
+# 2. Launch headed, then match the viewport to that size:
+pkill -f agent-browser; sleep 1; agent-browser open <url> --headed
+agent-browser set viewport <width> <height>
+
+# 3. Detection failed (headless/CI/unknown desktop): fall back
+agent-browser set viewport 1920 1080
+
+# If the browser is already running, just navigate (the viewport persists):
+agent-browser open <url> --headed
+```
+
+Re-apply the detected viewport after any daemon restart. Do not pick a size smaller or larger than the system work area unless the user explicitly asks for it. On Windows the detection command is PowerShell, so run it through PowerShell, not bash.
+
+## Cookie Banners (MUST on public sites)
+
+After opening a page, always check for a cookie consent banner and dismiss it:
+
+```bash
+agent-browser snapshot -i     # Look for the cookie banner
+agent-browser click @eX       # Click "Accept" / "Accetta" / "Accept all" (use the correct @ref)
+```
 
 ## Core Workflow
 
@@ -164,7 +211,7 @@ agent-browser set viewport 1920 1080          # Set viewport size (default: 1280
 agent-browser set viewport 1920 1080 2        # 2x retina (same CSS size, higher res screenshots)
 agent-browser set device "iPhone 14"          # Emulate device (viewport + user agent)
 
-# Capture
+# Capture (save to .agent-screenshots/YYYYMMDD-HHMMSS-description.png)
 agent-browser screenshot              # Screenshot to temp dir
 agent-browser screenshot --full       # Full page screenshot
 agent-browser screenshot --annotate   # Annotated screenshot with numbered element labels
@@ -371,6 +418,34 @@ AGENT_BROWSER_COLOR_SCHEME=dark agent-browser open https://example.com
 agent-browser set media dark
 ```
 
+### Theme Capture (light + dark) — MUST DO when the site has a theme switch
+
+If the site offers a dark/light switch, capture **every** screenshot in both themes.
+
+Detect the switch:
+
+```bash
+agent-browser snapshot -i -c | grep -Ei "theme|dark mode|light mode|color scheme"
+agent-browser eval "!!document.querySelector('html.dark, html[data-theme], [data-theme-toggle]')"
+```
+
+Prefer the site's own toggle, because it swaps classes and design tokens, not just `prefers-color-scheme`:
+
+1. Click the site toggle (e.g. "Toggle light or dark mode", "Toggle color scheme").
+2. Verify the change: `agent-browser get attr class html` or `agent-browser eval "getComputedStyle(document.body).backgroundColor"`.
+3. Capture `<name>-light.png`, toggle again, capture `<name>-dark.png`.
+
+If the site only follows the OS preference (no in-page toggle), use media emulation:
+
+```bash
+agent-browser set media light
+agent-browser screenshot .agent-screenshots/YYYYMMDD-HHMMSS-description-light.png --full
+agent-browser set media dark
+agent-browser screenshot .agent-screenshots/YYYYMMDD-HHMMSS-description-dark.png --full
+```
+
+Keep the theme fixed while interacting, so the light/dark pair shows the same state, and repeat the pair for every page or component you capture. If the site has no theme switch at all, say so instead of inventing a second capture.
+
 ### Viewport & Responsive Testing
 
 ```bash
@@ -575,7 +650,7 @@ agent-browser --session agent2 open site-b.com
 agent-browser session list
 ```
 
-Always close your browser session when done to avoid leaked processes:
+Always close your browser session when done to avoid leaked processes — but `close` DELETES ALL COOKIES and forces a re-login, so for authenticated sites prefer navigating with `open <url>` and only close when you are completely done (or want a fresh start):
 
 ```bash
 agent-browser close                    # Close default session
